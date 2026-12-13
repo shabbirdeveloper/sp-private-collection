@@ -71,6 +71,63 @@ export async function db(path, { method = "GET", body, prefer } = {}) {
   return text ? JSON.parse(text) : null;
 }
 
+/* ---------- private photo storage (Supabase Storage, private bucket) ---------- */
+export const BUCKET = "pc-images";
+// Object paths are always "<property uuid>/<random>.<ext>", made by the server.
+export const IMAGE_PATH = /^[0-9a-f-]{36}\/[A-Za-z0-9_-]{8,64}\.(jpg|png|webp)$/;
+export const IMAGE_TYPES = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" };
+
+async function storage(path, { method = "POST", body } = {}) {
+  const bad = configError();
+  if (bad) throw httpError(500, bad);
+  const auth = SERVICE_KEY.startsWith("sb_") ? {} : { Authorization: `Bearer ${SERVICE_KEY}` };
+  let r;
+  try {
+    r = await fetch(`${SUPABASE_URL}/storage/v1/${path}`, {
+      method,
+      headers: { apikey: SERVICE_KEY, ...auth, "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch (e) {
+    console.error("storage fetch failed", path, e?.message);
+    throw httpError(500, "Can't reach Supabase Storage. Check SUPABASE_URL.");
+  }
+  const text = await r.text();
+  if (!r.ok) {
+    console.error("storage error", path, r.status, text.slice(0, 300));
+    if (/bucket not found/i.test(text)) throw httpError(500, "Photo storage is not set up. Run supabase/storage.sql in this Supabase project's SQL Editor.");
+    throw httpError(500, setupHint(r.status, text) || "Photo storage error.");
+  }
+  return text ? JSON.parse(text) : null;
+}
+
+/** Short-lived read links for private photos. Returns Map(path -> https URL). */
+export async function signPaths(paths, expiresIn = 3600) {
+  const list = [...new Set(paths.filter((p) => IMAGE_PATH.test(p)))];
+  const out = new Map();
+  for (let i = 0; i < list.length; i += 500) {
+    const rows = await storage(`object/sign/${BUCKET}`, { body: { expiresIn, paths: list.slice(i, i + 500) } });
+    for (const r of rows || []) if (r?.signedURL && !r.error) out.set(r.path, `${SUPABASE_URL}/storage/v1${r.signedURL}`);
+  }
+  return out;
+}
+
+/** One-time upload link the admin's browser sends the file to (the key never leaves the server). */
+export async function signUpload(path) {
+  const r = await storage(`object/upload/sign/${BUCKET}/${path}`);
+  if (!r?.url) throw httpError(500, "Photo storage error.");
+  return `${SUPABASE_URL}/storage/v1${r.url}`;
+}
+
+export async function removePaths(paths) {
+  const list = paths.filter((p) => IMAGE_PATH.test(p));
+  if (list.length) await storage(`object/${BUCKET}`, { method: "DELETE", body: { prefixes: list } });
+}
+
+/** All storage paths referenced by a list of property rows (from their images column). */
+export const imagePaths = (props) =>
+  props.flatMap((p) => (Array.isArray(p?.images) ? p.images : []).map((i) => i?.path).filter(Boolean));
+
 export function httpError(status, message) {
   const e = new Error(message);
   e.status = status;
@@ -181,10 +238,18 @@ const int = (v) => (Number.isFinite(Number(v)) && v !== null && v !== "" ? Math.
  * Public shape. Prices are only included for tabs this link may see, so a
  * "Price request" recipient never receives a figure, not even in the JSON.
  */
-export function shapeProperty(cp, p, { tabs = [], showAddress = true, admin = false } = {}) {
+export function shapeProperty(cp, p, { tabs = [], showAddress = true, admin = false, signed = null } = {}) {
+  // Private photos ({path}) get a short-lived signed link; older {url} entries must be https.
   const images = (Array.isArray(p.images) ? p.images : [])
-    .filter((i) => i && typeof i.url === "string" && /^https:\/\//.test(i.url))
-    .map((i) => ({ url: i.url, label: String(i.label || "") }));
+    .map((i) => {
+      if (!i) return null;
+      if (i.path) {
+        const url = signed?.get(i.path);
+        return url ? { url, label: String(i.label || ""), ...(admin ? { path: i.path } : {}) } : null;
+      }
+      return typeof i.url === "string" && /^https:\/\//.test(i.url) ? { url: i.url, label: String(i.label || "") } : null;
+    })
+    .filter(Boolean);
   const out = {
     id: p.id,
     pos: p.pos ?? null,

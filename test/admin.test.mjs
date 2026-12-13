@@ -20,11 +20,11 @@ const post = async (body, cookie = `pc_admin=${makeSession()}`) => {
 };
 assert.equal((await post({ action: "properties" }, "")).s, 401, "needs sign-in");
 let r = await post({ action: "saveProperty", code: " ab 12 ", bedrooms: "2", price_low_chf: "100", price_high_chf: "200", lift: "maybe",
-  images: "https://img/1.jpg | Living room\njavascript:alert(1)\nhttp://plain/2.jpg", brochure_url: "" });
+  images: [{ url: "https://img/1.jpg" }], brochure_url: "" });
 assert.equal(r.s, 200);
 const body = calls.at(-1).body;
 assert.equal(body.code, "AB12"); assert.equal(body.bedrooms, 2); assert.equal(body.lift, "");
-assert.deepEqual(body.images, [{ url: "https://img/1.jpg", label: "Living room" }], "only https photos kept");
+assert.equal(body.images, undefined, "photos are only changed through upload actions");
 assert.equal((await post({ action: "saveProperty", code: "X1", price_low_chf: "300", price_high_chf: "200" })).s, 400, "range order checked");
 assert.equal((await post({ action: "saveProperty", code: "X2", brochure_url: "javascript:x" })).s, 400);
 r = await post({ action: "createLink", collectionId: "11111111-1111-1111-1111-111111111111", recipient_name: "Anna", tabs: ["request", "bogus"] });

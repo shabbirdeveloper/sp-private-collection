@@ -3,7 +3,7 @@
 // HMAC-signed httpOnly session cookie.
 import {
   db, wrap, send, httpError, checkPassword, makeSession, isAdmin, cookie, clientIp, newToken, sha256,
-  shapeProperty, PROPERTY_FIELDS, cleanTabs,
+  shapeProperty, PROPERTY_FIELDS, cleanTabs, signPaths, signUpload, removePaths, imagePaths, IMAGE_PATH, IMAGE_TYPES,
 } from "./_lib.js";
 
 const UUID = /^[0-9a-f-]{36}$/i;
@@ -24,23 +24,6 @@ const slugify = (s) =>
 const listParam = (arr) => `(${arr.map((s) => `"${s.replace(/["\\]/g, "")}"`).join(",")})`;
 const STATUSES = ["Available", "Prov. reserved", "Offered", "Booked"];
 
-function cleanImages(v) {
-  // Accepts an array of {url,label} or text with one https URL per line ("url | label").
-  const items = Array.isArray(v)
-    ? v
-    : String(v || "")
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .filter(Boolean)
-        .map((l) => {
-          const [url, ...rest] = l.split("|");
-          return { url: url.trim(), label: rest.join("|").trim() };
-        });
-  return items
-    .filter((i) => i && /^https:\/\/[^\s"<>]+$/.test(String(i.url || "")))
-    .slice(0, 40)
-    .map((i) => ({ url: String(i.url).slice(0, 500), label: txt(i.label, 80) }));
-}
 
 function propertyFields(b) {
   const f = {};
@@ -73,7 +56,6 @@ function propertyFields(b) {
     if (u && !/^https:\/\/[^\s"<>]+$/.test(u)) throw httpError(400, "The brochure link must start with https://");
     f.brochure_url = u || null;
   }
-  if (b.images !== undefined) f.images = cleanImages(b.images);
   if (b.note !== undefined) f.note = txt(b.note, 200) || null;
   return f;
 }
@@ -106,11 +88,39 @@ async function collectionDetail(collectionId) {
   ]);
   return {
     collection: col,
-    properties: rows.filter((r) => r.pc_properties).map((r) => shapeProperty(r, r.pc_properties, { admin: true })),
+    properties: await shapeAll(rows.filter((r) => r.pc_properties), (r) => r.pc_properties),
     links,
     enquiries,
   };
 }
+
+// Admin views get read links for the stored photos (1 hour).
+// Pass collection rows with propOf to keep their per-page fields; plain property rows without it.
+async function shapeAll(items, propOf = null) {
+  const prop = propOf || ((x) => x);
+  const signed = await signPaths(imagePaths(items.map(prop)));
+  return items.map((it) => shapeProperty(propOf ? it : null, prop(it), { admin: true, signed }));
+}
+
+async function oneProperty(pid) {
+  const [p] = await db(`pc_properties?id=eq.${pid}&select=${PROPERTY_FIELDS}`);
+  return p ? (await shapeAll([p]))[0] : null;
+}
+
+const MAX_IMAGES = 80;
+
+async function getImages(propertyId) {
+  const [p] = await db(`pc_properties?id=eq.${propertyId}&select=id,images`);
+  if (!p) throw httpError(404, "Property not found.");
+  return Array.isArray(p.images) ? p.images : [];
+}
+
+async function saveImages(propertyId, images) {
+  await db(`pc_properties?id=eq.${propertyId}`, { method: "PATCH", body: { images }, prefer: "return=minimal" });
+}
+
+// A stored path must belong to this property and be one the server made.
+const ownPath = (propertyId, p) => typeof p === "string" && IMAGE_PATH.test(p) && p.startsWith(`${propertyId}/`);
 
 export default wrap(async (req, res) => {
   if (req.method !== "POST") throw httpError(405, "Method not allowed.");
@@ -130,7 +140,7 @@ export default wrap(async (req, res) => {
     /* ---------- property list (shared by all collections) ---------- */
     case "properties": {
       const rows = await db(`pc_properties?select=${PROPERTY_FIELDS}&order=pos.asc.nullslast,code.asc`);
-      return send(res, 200, { properties: rows.map((p) => shapeProperty(null, p, { admin: true })) });
+      return send(res, 200, { properties: await shapeAll(rows) });
     }
 
     case "saveProperty": {
@@ -143,12 +153,60 @@ export default wrap(async (req, res) => {
       const dupe = await db(`pc_properties?code=eq.${encodeURIComponent(f.code)}&select=id`);
       if (dupe.length) throw httpError(400, `A property with code ${f.code} already exists.`);
       const [p] = await db("pc_properties", { method: "POST", body: f });
-      return send(res, 200, { property: shapeProperty(null, p, { admin: true }) });
+      return send(res, 200, { property: (await shapeAll([p]))[0] });
     }
 
-    case "deleteProperty":
-      await db(`pc_properties?id=eq.${id(b.propertyId)}`, { method: "DELETE", prefer: "return=minimal" });
+    case "deleteProperty": {
+      const pid = id(b.propertyId);
+      const old = await getImages(pid);
+      await db(`pc_properties?id=eq.${pid}`, { method: "DELETE", prefer: "return=minimal" });
+      await removePaths(old.map((i) => i?.path).filter((p) => ownPath(pid, p))).catch((e) => console.error("photo cleanup", e?.message));
       return send(res, 200, { ok: true });
+    }
+
+    /* ---------- private photos / brochure pages ---------- */
+    case "signUpload": {
+      // Gives the browser a one-time link to upload one file straight to the private bucket.
+      const pid = id(b.propertyId);
+      const ext = IMAGE_TYPES[b.contentType];
+      if (!ext) throw httpError(400, "Only JPG, PNG or WebP images.");
+      const current = await getImages(pid);
+      if (current.length >= MAX_IMAGES) throw httpError(400, `A property can have up to ${MAX_IMAGES} images.`);
+      const path = `${pid}/${newToken().replace(/[^A-Za-z0-9_-]/g, "").slice(0, 24)}.${ext}`;
+      return send(res, 200, { path, uploadUrl: await signUpload(path) });
+    }
+
+    case "addImages": {
+      // Called after the files are uploaded: appends them in the order given.
+      const pid = id(b.propertyId);
+      const paths = (Array.isArray(b.paths) ? b.paths : []).filter((p) => ownPath(pid, p));
+      if (!paths.length) throw httpError(400, "No uploaded images to add.");
+      const current = await getImages(pid);
+      const have = new Set(current.map((i) => i?.path).filter(Boolean));
+      const next = current.concat(paths.filter((p) => !have.has(p)).map((path) => ({ path, label: "" })));
+      if (next.length > MAX_IMAGES) throw httpError(400, `A property can have up to ${MAX_IMAGES} images.`);
+      await saveImages(pid, next);
+      return send(res, 200, { property: await oneProperty(pid) });
+    }
+
+    case "setImages": {
+      // New order, labels, and deletions. Only images already on the property are kept.
+      const pid = id(b.propertyId);
+      const current = await getImages(pid);
+      const byKey = new Map(current.map((i) => [i?.path || i?.url, i]));
+      const seen = new Set();
+      const next = [];
+      for (const it of Array.isArray(b.images) ? b.images : []) {
+        const key = it?.path || it?.url;
+        if (!key || seen.has(key) || !byKey.has(key)) continue;
+        seen.add(key);
+        next.push({ ...byKey.get(key), label: txt(it.label, 80) });
+      }
+      const removed = current.map((i) => i?.path).filter((p) => p && !seen.has(p) && ownPath(pid, p));
+      await saveImages(pid, next);
+      if (removed.length) await removePaths(removed).catch((e) => console.error("photo cleanup", e?.message));
+      return send(res, 200, { property: await oneProperty(pid) });
+    }
 
     /* ---------- collections ---------- */
     case "collections":

@@ -8,7 +8,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node test/link-rules.test.mjs && node test/enquiry.test.mjs && node test/admin.test.mjs && node test/db-errors.test.mjs"
+    "test": "node test/link-rules.test.mjs && node test/enquiry.test.mjs && node test/admin.test.mjs && node test/db-errors.test.mjs && node test/photos.test.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.439.0",

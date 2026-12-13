@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useParams } from "react-router-dom";
 import { BedDouble, Bath, Footprints, Car, ArrowUpDown, ParkingSquare, Lock, Send, Tag, FileText, ArrowUp, ArrowDown, ShieldAlert, Bus } from "lucide-react";
 import { api } from "../api.js";
-import Gallery from "../components/Gallery.jsx";
+import BrochureViewer from "../components/BrochureViewer.jsx";
 import EnquiryModal from "../components/EnquiryModal.jsx";
 import { chf, bedroomLabel, STATUS_STYLE, lines } from "../format.js";
 
@@ -57,13 +57,19 @@ function Price({ p, tab }) {
   return <p className="font-serif text-xl font-semibold italic text-charcoal/70">Price on request</p>;
 }
 
-function PropertyCard({ p, tab, onRequest }) {
+function PropertyCard({ p, tab, onRequest, onOpen }) {
   return (
     <article className="flex flex-col overflow-hidden border border-charcoal/10 bg-white">
       {p.images.length ? (
-        <Gallery images={p.images} title={`${p.code} ${p.address}`} />
+        <button type="button" onClick={() => onOpen(p)} className="group relative block aspect-[4/3] w-full overflow-hidden bg-cloud"
+          aria-label={`Open brochure for ${p.code}`}>
+          <img src={p.images[0].url} alt="" loading="lazy" draggable={false} className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.02]" />
+          <span className="absolute bottom-3 left-3 bg-white/95 px-2.5 py-1 text-[11px] font-medium uppercase tracking-wide text-charcoal">
+            {p.images.length} {p.images.length === 1 ? "page" : "pages"}
+          </span>
+        </button>
       ) : (
-        // Slot for brochure photos: add image links in admin to fill it.
+        // Slot for brochure pages: upload them in admin to fill it.
         <div className="flex aspect-[4/3] flex-col items-center justify-center gap-2 bg-cloud text-center text-charcoal/45">
           <FileText className="h-7 w-7" aria-hidden="true" />
           <p className="px-6 text-xs">Photos are in the brochure{p.brochurePages ? ` (${p.brochurePages} pages)` : ""}.</p>
@@ -106,9 +112,15 @@ function PropertyCard({ p, tab, onRequest }) {
                 <Tag className="h-4 w-4" aria-hidden="true" /> Request price
               </button>
             )}
-            <button onClick={() => onRequest(p, "brochure")} className="btn-outline rounded-none">
-              <FileText className="h-4 w-4" aria-hidden="true" /> Brochure
-            </button>
+            {p.images.length ? (
+              <button onClick={() => onOpen(p)} className="btn-outline rounded-none">
+                <FileText className="h-4 w-4" aria-hidden="true" /> View brochure
+              </button>
+            ) : (
+              <button onClick={() => onRequest(p, "brochure")} className="btn-outline rounded-none">
+                <FileText className="h-4 w-4" aria-hidden="true" /> Brochure
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -139,6 +151,7 @@ export default function CollectionPage() {
   const [size, setSize] = useState("all");
   const [sort, setSort] = useState({ id: "serial", dir: "asc" });
   const [enquiry, setEnquiry] = useState(null);
+  const [viewing, setViewing] = useState(null); // property whose brochure is open
 
   useEffect(() => {
     let live = true;
@@ -276,7 +289,7 @@ export default function CollectionPage() {
         ) : (
           <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
             {shown.map((p) => (
-              <PropertyCard key={p.id} p={p} tab={tab} onRequest={(prop, kind) => setEnquiry({ prop, kind })} />
+              <PropertyCard key={p.id} p={p} tab={tab} onOpen={setViewing} onRequest={(prop, kind) => setEnquiry({ prop, kind })} />
             ))}
           </div>
         )}
@@ -292,6 +305,9 @@ export default function CollectionPage() {
       <footer className="border-t border-charcoal/10 py-8 text-center text-[11px] text-charcoal/45">
         Enquiries only. Nothing is booked or charged from this page. Confidential: do not forward.
       </footer>
+      {viewing && (
+        <BrochureViewer p={viewing} tab={tab} paused={!!enquiry} onClose={() => setViewing(null)} onRequest={(prop, kind) => setEnquiry({ prop, kind })} />
+      )}
       {enquiry && (
         <EnquiryModal
           token={token}

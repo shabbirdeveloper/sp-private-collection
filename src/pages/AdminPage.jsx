@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Lock, Plus, Copy, Check, Eye, EyeOff, Trash2, RotateCcw, Ban, LogOut, Power, Pencil, X } from "lucide-react";
 import { api } from "../api.js";
 import { chf, bedroomLabel, STATUS_STYLE } from "../format.js";
+import ImageManager from "../components/ImageManager.jsx";
 
 const call = (action, body = {}) => api("/api/admin", { action, ...body });
 const fmt = (d) => (d ? new Date(d).toLocaleString() : "—");
@@ -99,12 +100,12 @@ function TabPicker({ value, onChange, enabled }) {
   );
 }
 
-const EMPTY = { code: "", pos: "", address: "", place: "Davos Platz", walk_min: "", by_public_transport: false, car_min: "", bedrooms: 0, bathrooms: "1", lift: "", parking: "", status: "Available", price_chf: "", price_low_chf: "", price_high_chf: "", brochure_pages: "", brochure_url: "", images: "", note: "" };
+const EMPTY = { code: "", pos: "", address: "", place: "Davos Platz", walk_min: "", by_public_transport: false, car_min: "", bedrooms: 0, bathrooms: "1", lift: "", parking: "", status: "Available", price_chf: "", price_low_chf: "", price_high_chf: "", brochure_pages: "", brochure_url: "", note: "" };
 const toForm = (p) => ({
   code: p.code, pos: p.pos ?? "", address: p.address, place: p.place, walk_min: p.walkMin ?? "", by_public_transport: p.byPublicTransport,
   car_min: p.carMin ?? "", bedrooms: p.bedrooms, bathrooms: p.bathrooms, lift: p.lift, parking: p.parking, status: p.status,
   price_chf: p.price ?? "", price_low_chf: p.priceLow ?? "", price_high_chf: p.priceHigh ?? "", brochure_pages: p.brochurePages ?? "",
-  brochure_url: p.brochure_url || "", images: p.images.map((i) => (i.label ? `${i.url} | ${i.label}` : i.url)).join("\n"), note: p.property_note || "",
+  brochure_url: p.brochure_url || "", note: p.property_note || "",
 });
 
 // Defined outside PropertyForm so inputs keep focus while typing.
@@ -112,12 +113,13 @@ function L({ label, children, wide }) {
   return <label className={`text-xs text-charcoal/55 ${wide ? "sm:col-span-2 lg:col-span-4" : ""}`}>{label}{children}</label>;
 }
 
-function PropertyForm({ initial, onSave, onCancel }) {
+function PropertyForm({ initial, onSave, onCancel, property, onImagesChanged }) {
   const [f, setF] = useState(initial);
   const [busy, setBusy] = useState(false);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value });
   return (
-    <form className="grid gap-3 rounded-xl bg-cloud p-4 sm:grid-cols-2 lg:grid-cols-4"
+    <div className="rounded-xl bg-cloud p-4">
+    <form className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4"
       onSubmit={async (e) => { e.preventDefault(); setBusy(true); try { await onSave(f); } finally { setBusy(false); } }}>
       <L label="Code"><input required value={f.code} onChange={set("code")} className="field-luxe mt-1" /></L>
       <L label="Serial No."><input type="number" min="0" value={f.pos} onChange={set("pos")} className="field-luxe mt-1" /></L>
@@ -143,15 +145,16 @@ function PropertyForm({ initial, onSave, onCancel }) {
       <L label="Range to (CHF)"><input type="number" min="0" value={f.price_high_chf} onChange={set("price_high_chf")} className="field-luxe mt-1" /></L>
       <L label="Brochure pages"><input type="number" min="0" value={f.brochure_pages} onChange={set("brochure_pages")} className="field-luxe mt-1" /></L>
       <L label="Brochure link (only you see it)" wide><input value={f.brochure_url} onChange={set("brochure_url")} placeholder="https://…" className="field-luxe mt-1" /></L>
-      <L label="Photos: one https link per line, optional ' | caption'" wide>
-        <textarea rows={3} value={f.images} onChange={set("images")} className="field-luxe mt-1 resize-y font-mono text-xs" />
-      </L>
       <L label="Note on the card" wide><input value={f.note} onChange={set("note")} className="field-luxe mt-1" /></L>
       <div className="flex gap-2 sm:col-span-2 lg:col-span-4">
         <button disabled={busy} className="btn-primary">{busy ? "Saving…" : "Save property"}</button>
-        <button type="button" className="btn-outline" onClick={onCancel}><X className="h-4 w-4" />Cancel</button>
+        <button type="button" className="btn-outline" onClick={onCancel}><X className="h-4 w-4" />{property ? "Close" : "Cancel"}</button>
       </div>
     </form>
+    {property
+      ? <ImageManager propertyId={property.id} images={property.images} onChanged={onImagesChanged} />
+      : <p className="mt-3 text-xs text-charcoal/55">Save the property first, then press edit to upload its brochure pages and photos.</p>}
+    </div>
   );
 }
 
@@ -203,6 +206,8 @@ export default function AdminPage() {
       flash("Property saved.");
     } catch (e) { fail(e); }
   };
+  // After an upload or reorder: refresh lists quietly (the open form keeps its own state).
+  const refreshImages = () => { loadProps().catch(fail); if (colId) loadDetail(colId).catch(fail); };
   const col = d?.collection;
   const enabled = col ? { request: col.tab_request, range: col.tab_range, price: col.tab_price } : {};
   const shown = d ? d.properties.filter((p) => p.visible).length : 0;
@@ -324,7 +329,7 @@ export default function AdminPage() {
                   </div>
                   {editing === p.id && (
                     <div className="md:col-span-3">
-                      <PropertyForm initial={toForm(p)} onSave={(f) => saveProperty(p.id, f)} onCancel={() => setEditing(null)} />
+                      <PropertyForm initial={toForm(p)} property={p} onImagesChanged={refreshImages} onSave={(f) => saveProperty(p.id, f)} onCancel={() => setEditing(null)} />
                     </div>
                   )}
                 </div>
@@ -422,7 +427,7 @@ export default function AdminPage() {
                 onClick={async () => { if (confirm(`Delete ${p.code} everywhere? This removes it from every page and can't be undone.`)) { try { await call("deleteProperty", { propertyId: p.id }); await loadProps(); if (colId) await loadDetail(colId); } catch (e) { fail(e); } } }}>
                 <Trash2 className="h-4 w-4" />
               </button>
-              {editing === `all-${p.id}` && <div className="w-full"><PropertyForm initial={toForm(p)} onSave={(f) => saveProperty(p.id, f)} onCancel={() => setEditing(null)} /></div>}
+              {editing === `all-${p.id}` && <div className="w-full"><PropertyForm initial={toForm(p)} property={p} onImagesChanged={refreshImages} onSave={(f) => saveProperty(p.id, f)} onCancel={() => setEditing(null)} /></div>}
             </div>
           ))}
           {allProps.length === 0 && <p className="py-4 text-center text-sm text-charcoal/50">No properties yet. Run supabase/seed_davos_2027.sql, or add one here.</p>}

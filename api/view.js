@@ -1,5 +1,5 @@
 // GET /api/view?t=TOKEN  → the collection, only for the person the link was made for.
-import { db, wrap, send, sha256, newToken, clientIp, parseCookies, cookie, httpError, shapeProperty, effectiveTabs, TAB_LABEL, PROPERTY_FIELDS } from "./_lib.js";
+import { db, wrap, send, sha256, newToken, clientIp, parseCookies, cookie, httpError, shapeProperty, effectiveTabs, TAB_LABEL, PROPERTY_FIELDS, signPaths, imagePaths } from "./_lib.js";
 
 const DENY = {
   invalid: "This link is not valid.",
@@ -68,9 +68,10 @@ export default wrap(async (req, res) => {
   const rows = await db(
     `pc_collection_properties?collection_id=eq.${col.id}&visible=eq.true&select=*,pc_properties(${PROPERTY_FIELDS})&order=sort_order.asc`
   );
-  const properties = rows
-    .filter((r) => r.pc_properties)
-    .map((r) => shapeProperty(r, r.pc_properties, { tabs, showAddress: col.show_address !== false }));
+  const live = rows.filter((r) => r.pc_properties);
+  // Photos are in a private bucket: only this valid link gets read links, and they expire in an hour.
+  const signed = await signPaths(imagePaths(live.map((r) => r.pc_properties)), 3600);
+  const properties = live.map((r) => shapeProperty(r, r.pc_properties, { tabs, showAddress: col.show_address !== false, signed }));
 
   send(res, 200, {
     collection: {
