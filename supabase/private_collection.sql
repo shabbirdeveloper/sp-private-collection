@@ -132,5 +132,9 @@ alter table public.pc_links                 enable row level security;
 alter table public.pc_enquiries             enable row level security;
 alter table public.pc_admin_attempts        enable row level security;
 -- No policies on purpose: anon and authenticated roles get nothing.
+-- The server's service_role key does need table rights (some new projects don't grant them by default).
+grant usage on schema public to service_role;
+grant select, insert, update, delete on public.pc_properties, public.pc_collections, public.pc_collection_properties,
+  public.pc_links, public.pc_enquiries, public.pc_admin_attempts to service_role;
 revoke all on public.pc_properties, public.pc_collections, public.pc_collection_properties,
               public.pc_links, public.pc_enquiries, public.pc_admin_attempts from anon, authenticated;

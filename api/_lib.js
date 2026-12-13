@@ -1,29 +1,72 @@
 // Server-only helpers. Runs in Vercel functions; never shipped to the browser.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
-const SUPABASE_URL = (process.env.SUPABASE_URL || "").replace(/\/$/, "");
-const SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
+// Accepts the Project URL with or without a trailing "/" or "/rest/v1".
+const SUPABASE_URL = (process.env.SUPABASE_URL || "").trim().replace(/\/+$/, "").replace(/\/rest\/v1$/, "");
+const SERVICE_KEY = (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
 
 export const sha256 = (s) => createHash("sha256").update(String(s)).digest("hex");
 export const newToken = () => randomBytes(24).toString("base64url");
 
+/**
+ * Plain setup hints for the usual misconfigurations. They name what to check,
+ * never a key or a URL, so they are safe to show on the sign-in page.
+ */
+export function setupHint(status, text) {
+  const t = String(text || "");
+  if (/PGRST205|42P01|does not exist|schema cache/i.test(t))
+    return "Database tables not found. Run supabase/private_collection.sql (then the seed file) in this Supabase project's SQL Editor.";
+  if (status === 401 || /invalid api key|jwt|unauthorized|apikey/i.test(t))
+    return "Supabase refused the key. Set SUPABASE_SERVICE_ROLE_KEY to this project's service_role or secret key (not the anon or publishable key), from the same project as SUPABASE_URL, then redeploy.";
+  if (/42501|permission denied/i.test(t))
+    return "The key can't read the tables. Re-run the latest supabase/private_collection.sql and check SUPABASE_SERVICE_ROLE_KEY is the service_role or secret key.";
+  return "";
+}
+
+function configError() {
+  if (!SUPABASE_URL || !SERVICE_KEY) return "Server is not configured: SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY is missing in Vercel.";
+  if (!/^https:\/\//i.test(SUPABASE_URL))
+    return "SUPABASE_URL must be the Project URL, like https://xxxx.supabase.co";
+  if (/^sb_publishable_/.test(SERVICE_KEY) || /anon/i.test(jwtRole(SERVICE_KEY)))
+    return "SUPABASE_SERVICE_ROLE_KEY holds the public anon/publishable key. Use the service_role or secret key, then redeploy.";
+  return "";
+}
+
+function jwtRole(key) {
+  try {
+    const part = key.split(".")[1];
+    return part ? String(JSON.parse(Buffer.from(part, "base64url").toString()).role || "") : "";
+  } catch {
+    return "";
+  }
+}
+
 /** Minimal PostgREST client with the service key (bypasses RLS: server only). */
 export async function db(path, { method = "GET", body, prefer } = {}) {
-  if (!SUPABASE_URL || !SERVICE_KEY) throw httpError(500, "Server is not configured.");
-  const r = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
-    method,
-    headers: {
-      apikey: SERVICE_KEY,
-      Authorization: `Bearer ${SERVICE_KEY}`,
-      "Content-Type": "application/json",
-      ...(prefer ? { Prefer: prefer } : method !== "GET" ? { Prefer: "return=representation" } : {}),
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  const bad = configError();
+  if (bad) throw httpError(500, bad);
+  // New-style secret keys (sb_secret_...) go in the apikey header only; legacy service_role JWTs in both.
+  const auth = SERVICE_KEY.startsWith("sb_") ? {} : { Authorization: `Bearer ${SERVICE_KEY}` };
+  let r;
+  try {
+    r = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
+      method,
+      headers: {
+        apikey: SERVICE_KEY,
+        ...auth,
+        "Content-Type": "application/json",
+        ...(prefer ? { Prefer: prefer } : method !== "GET" ? { Prefer: "return=representation" } : {}),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch (e) {
+    console.error("db fetch failed", path, e?.message);
+    throw httpError(500, "Can't reach Supabase. Check SUPABASE_URL is the Project URL, like https://xxxx.supabase.co");
+  }
   const text = await r.text();
   if (!r.ok) {
     console.error("db error", path, r.status, text.slice(0, 300));
-    throw httpError(500, "Database error.");
+    throw httpError(500, setupHint(r.status, text) || "Database error.");
   }
   return text ? JSON.parse(text) : null;
 }
@@ -97,7 +140,7 @@ export function safeEqual(a, b) {
 }
 
 export function checkPassword(pw) {
-  if (ADMIN_PASSWORD.length < 12 || SESSION_SECRET.length < 32) throw httpError(500, "Admin is not configured.");
+  if (ADMIN_PASSWORD.length < 12 || SESSION_SECRET.length < 32) throw httpError(500, "Admin is not configured: ADMIN_PASSWORD needs 12+ characters and SESSION_SECRET 32+ in Vercel, then redeploy.");
   return safeEqual(String(pw || ""), ADMIN_PASSWORD);
 }
 

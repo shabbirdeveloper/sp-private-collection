@@ -44,6 +44,7 @@ const priceText = (p) =>
 
 function Login({ onDone }) {
   const [pw, setPw] = useState("");
+  const [showPw, setShowPw] = useState(false);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   return (
@@ -55,7 +56,14 @@ function Login({ onDone }) {
         }}>
         <Lock className="h-8 w-8" />
         <h1 className="font-serif text-3xl font-semibold">Collections admin</h1>
-        <input type="password" autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} placeholder="Password" className="field-luxe" required />
+        <div className="relative">
+          <input type={showPw ? "text" : "password"} autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)}
+            placeholder="Password" aria-label="Password" className="field-luxe pr-12" required />
+          <button type="button" onClick={() => setShowPw((v) => !v)} aria-label={showPw ? "Hide password" : "Show password"} aria-pressed={showPw}
+            className="absolute right-2 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full text-charcoal/55 transition hover:text-charcoal">
+            {showPw ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+          </button>
+        </div>
         {err && <p className="text-sm text-red-600">{err}</p>}
         <button disabled={busy} className="btn-primary w-full py-3">{busy ? "Signing in…" : "Sign in"}</button>
       </form>

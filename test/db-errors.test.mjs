@@ -1,0 +1,20 @@
+// node test/db-errors.test.mjs — setup errors give a plain hint and never echo a key.
+import assert from "node:assert/strict";
+process.env.SUPABASE_URL = "https://abc.supabase.co/rest/v1/";
+process.env.SUPABASE_SERVICE_ROLE_KEY = "sb_secret_TESTKEY123";
+let last;
+globalThis.fetch = async (url, init) => { last = { url, init }; return new Response(globalThis.next.body, { status: globalThis.next.status }); };
+const { db, setupHint } = await import("../api/_lib.js");
+globalThis.next = { status: 200, body: "[]" };
+await db("pc_links?select=id");
+assert.equal(last.url, "https://abc.supabase.co/rest/v1/pc_links?select=id", "URL cleaned");
+assert.equal(last.init.headers.apikey, "sb_secret_TESTKEY123");
+assert.ok(!("Authorization" in last.init.headers), "secret key only in apikey header");
+const err = async (status, body) => { globalThis.next = { status, body }; try { await db("x"); } catch (e) { return e.message; } };
+assert.match(await err(404, '{"code":"PGRST205","message":"Could not find the table public.pc_admin_attempts in the schema cache"}'), /tables not found/i);
+assert.match(await err(401, '{"message":"Invalid API key"}'), /refused the key/);
+assert.match(await err(403, '{"code":"42501","message":"permission denied for table pc_links"}'), /can't read the tables/);
+assert.equal(await err(500, "boom"), "Database error.");
+for (const m of [await err(401, "Invalid API key")]) assert.ok(!m.includes("TESTKEY"), "key never shown");
+assert.equal(setupHint(200, ""), "");
+console.log("All database error rules pass.");
