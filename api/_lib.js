@@ -114,43 +114,72 @@ export function isAdmin(req) {
   return safeEqual(sig, sign(exp));
 }
 
-/* ---------- property shaping ---------- */
-const hasWord = (arr, re) => (arr || []).some((s) => re.test(String(s)));
+/* ---------- tabs ---------- */
+// Three page versions, each switchable per collection and per link.
+export const TABS = ["request", "range", "price"];
+export const TAB_LABEL = { request: "Price request", range: "Price range", price: "Price" };
 
-export function shapeProperty(cp, p, { priceMode, admin = false } = {}) {
-  const images = (p.property_images || [])
-    .slice()
-    .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0))
-    .map((i) => ({ url: i.url, label: i.label || "" }));
-  const words = [...(p.amenities || []), ...(p.highlights || [])];
-  const lift =
-    cp.lift || (hasWord(words, /\b(lift|elevator)\b/i) ? "Yes" : hasWord(words, /no (lift|elevator)/i) ? "No" : "");
+/** Tabs this link may see right now: switched on for the collection AND allowed for the link. */
+export function effectiveTabs(col, link) {
+  const allowed = Array.isArray(link?.tabs) ? link.tabs : null;
+  return TABS.filter((t) => col?.[`tab_${t}`] && (!allowed || allowed.includes(t)));
+}
+
+export function cleanTabs(v) {
+  if (v === null || v === undefined || v === "") return null;
+  const arr = (Array.isArray(v) ? v : [v]).map(String).filter((t) => TABS.includes(t));
+  return arr.length ? [...new Set(arr)] : null;
+}
+
+/* ---------- property shaping ---------- */
+const int = (v) => (Number.isFinite(Number(v)) && v !== null && v !== "" ? Math.round(Number(v)) : null);
+
+/**
+ * Public shape. Prices are only included for tabs this link may see, so a
+ * "Price request" recipient never receives a figure, not even in the JSON.
+ */
+export function shapeProperty(cp, p, { tabs = [], showAddress = true, admin = false } = {}) {
+  const images = (Array.isArray(p.images) ? p.images : [])
+    .filter((i) => i && typeof i.url === "string" && /^https:\/\//.test(i.url))
+    .map((i) => ({ url: i.url, label: String(i.label || "") }));
   const out = {
     id: p.id,
-    code: p.property_code || "",
-    title: p.title,
-    location: p.location || "",
-    type: p.property_type || "",
-    bedrooms: p.bedrooms ?? 0,
-    bathrooms: p.bathrooms ?? 0,
-    guests: p.max_guests ?? null,
-    size: p.size || "",
-    distance: p.distance_from_city_center || "",
-    parking: cp.parking || p.parking || "",
-    lift,
-    description: p.short_description || "",
-    highlights: (p.highlights || []).slice(0, 6),
-    note: cp.note || "",
+    pos: p.pos ?? null,
+    code: p.code || "",
+    address: showAddress || admin ? p.address || "" : "",
+    place: p.place || "",
+    walkMin: int(p.walk_min),
+    byPublicTransport: !!p.by_public_transport,
+    carMin: int(p.car_min),
+    bedrooms: int(p.bedrooms) ?? 0,
+    bathrooms: p.bathrooms || "",
+    lift: p.lift || "",
+    parking: p.parking || "",
+    status: p.status || "Available",
+    brochurePages: int(p.brochure_pages),
+    note: cp?.note || p.note || "",
     images,
-    priceRange: priceMode === "range" ? cp.price_range || "" : "",
   };
-  // Street address and vendor stay off the public page (private homes).
-  if (admin) Object.assign(out, { address: p.address || "", visible: cp.visible, price_range: cp.price_range || "", lift_override: cp.lift || "", parking_override: cp.parking || "", sort_order: cp.sort_order, slug: p.slug });
+  if (admin || tabs.includes("price")) out.price = int(p.price_chf);
+  if (admin || tabs.includes("range")) {
+    out.priceLow = int(p.price_low_chf);
+    out.priceHigh = int(p.price_high_chf);
+  }
+  if (admin)
+    Object.assign(out, {
+      visible: cp ? cp.visible : undefined,
+      sort_order: cp?.sort_order ?? null,
+      collection_note: cp?.note || "",
+      property_note: p.note || "",
+      brochure_url: p.brochure_url || "",
+    });
   return out;
 }
 
 export const PROPERTY_FIELDS =
-  "id,slug,title,location,address,property_type,bedrooms,bathrooms,max_guests,size,distance_from_city_center,parking,short_description,highlights,amenities,property_code,property_images(url,label,sort_order)";
+  "id,code,pos,address,place,walk_min,by_public_transport,car_min,bedrooms,bathrooms,lift,parking,status,price_chf,price_low_chf,price_high_chf,brochure_pages,brochure_url,images,note";
+
+export const chf = (n) => (n == null ? "" : "CHF " + Math.round(n).toLocaleString("de-CH").replace(/[\u2019']/g, "\u2019"));
 
 export function escapeHtml(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);

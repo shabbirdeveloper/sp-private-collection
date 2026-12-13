@@ -4,9 +4,9 @@
 
 @layer base {
   body {
-    @apply bg-cloud text-charcoal font-sans font-medium antialiased;
+    @apply bg-cloud text-charcoal font-sans font-normal antialiased;
   }
-  h1, h2, h3 { letter-spacing: -0.01em; text-wrap: balance; }
+  h1, h2, h3 { letter-spacing: -0.005em; text-wrap: balance; }
   button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, a:focus-visible {
     @apply outline-none ring-2 ring-gold/60 ring-offset-2;
   }

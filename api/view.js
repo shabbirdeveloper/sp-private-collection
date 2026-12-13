@@ -1,5 +1,5 @@
 // GET /api/view?t=TOKEN  → the collection, only for the person the link was made for.
-import { db, wrap, send, sha256, newToken, clientIp, parseCookies, cookie, httpError, shapeProperty, PROPERTY_FIELDS } from "./_lib.js";
+import { db, wrap, send, sha256, newToken, clientIp, parseCookies, cookie, httpError, shapeProperty, effectiveTabs, TAB_LABEL, PROPERTY_FIELDS } from "./_lib.js";
 
 const DENY = {
   invalid: "This link is not valid.",
@@ -34,6 +34,8 @@ export default wrap(async (req, res) => {
   if (link.revoked) return send(res, 410, { error: DENY.revoked, reason: "revoked" });
   if (link.expires_at && new Date(link.expires_at) < new Date()) return send(res, 410, { error: DENY.expired, reason: "expired" });
   if (!col || !col.active) return send(res, 403, { error: DENY.closed, reason: "closed" });
+  const tabs = effectiveTabs(col, link);
+  if (!tabs.length) return send(res, 403, { error: DENY.closed, reason: "closed" });
 
   // Device binding: an httpOnly random id per browser. The first browser to open
   // the link owns it; any other browser is refused.
@@ -64,12 +66,25 @@ export default wrap(async (req, res) => {
   if (setDevice) res.setHeader("Set-Cookie", cookie("pc_dev", device, { maxAge: 365 * 24 * 3600 }));
 
   const rows = await db(
-    `pc_collection_properties?collection_id=eq.${col.id}&visible=eq.true&select=*,properties(${PROPERTY_FIELDS})&order=sort_order.asc`
+    `pc_collection_properties?collection_id=eq.${col.id}&visible=eq.true&select=*,pc_properties(${PROPERTY_FIELDS})&order=sort_order.asc`
   );
-  const properties = rows.filter((r) => r.properties).map((r) => shapeProperty(r, r.properties, { priceMode: col.price_mode }));
+  const properties = rows
+    .filter((r) => r.pc_properties)
+    .map((r) => shapeProperty(r, r.pc_properties, { tabs, showAddress: col.show_address !== false }));
 
   send(res, 200, {
-    collection: { name: col.name, intro: col.intro || "", priceMode: col.price_mode, linkMode: col.link_mode },
+    collection: {
+      name: col.name,
+      intro: col.intro || "",
+      stay: col.stay_label || "",
+      checkIn: col.check_in || "",
+      checkOut: col.check_out || "",
+      notes: col.notes || "",
+      priceNotes: tabs.some((t) => t !== "request") ? col.price_notes || "" : "",
+      rangeNotes: tabs.includes("range") ? col.range_notes || "" : "",
+      linkMode: col.link_mode,
+      tabs: tabs.map((t) => ({ id: t, label: TAB_LABEL[t] })),
+    },
     recipient: link.recipient_name,
     properties,
   });

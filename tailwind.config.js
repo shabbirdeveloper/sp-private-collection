@@ -13,26 +13,33 @@ export default {
           800: "#1f1f1f",
           900: "#141414",
         },
+        // Black-and-white brand (client reference design). The accent keeps the
+        // name "gold" so existing class names still work; its value is ink black.
         gold: {
-          DEFAULT: "#B8924A",
-          light: "#C9A55C",
-          soft: "#E8DCC4",
-          50: "#FBF8F1",
-          100: "#F3EAD7",
+          DEFAULT: "#111111",
+          light: "#3a3a3a",
+          soft: "#E5E5E5",
+          50: "#FAFAFA",
+          100: "#F0F0F0",
         },
-        cloud: "#EFECE5",
-        mist: "#E7E3DA",
+        cloud: "#F6F6F4",
+        mist: "#ECECEA",
+        status: {
+          available: "#1F7A4D",
+          reserved: "#B26A00",
+          offered: "#1D5FA8",
+          booked: "#6B6B6B",
+        },
       },
       fontFamily: {
-        // Arcis-style single family across the whole UI: Montserrat
-        // (headings 500/600, body 400 — matches arcis.co.za exactly).
-        sans: ['"Montserrat"', "system-ui", "sans-serif"],
-        serif: ['"Montserrat"', "system-ui", "sans-serif"],
+        // Client reference design: Cormorant Garamond for headings, Rubik for text.
+        sans: ['"Rubik"', "system-ui", "sans-serif"],
+        serif: ['"Cormorant Garamond"', "Georgia", "serif"],
       },
       boxShadow: {
         soft: "0 10px 40px -12px rgba(26, 26, 26, 0.12)",
         card: "0 6px 30px -10px rgba(26, 26, 26, 0.15)",
-        gold: "0 12px 40px -12px rgba(184, 146, 74, 0.35)",
+        gold: "0 12px 40px -12px rgba(17, 17, 17, 0.35)",
         lift: "0 24px 60px -20px rgba(26, 26, 26, 0.25)",
       },
       borderRadius: {

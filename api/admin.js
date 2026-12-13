@@ -1,6 +1,10 @@
-// /api/admin — everything the owner needs: switch properties on/off, make and revoke links, read enquiries.
-// Protected by ADMIN_PASSWORD (server env) and an HMAC-signed httpOnly session cookie.
-import { db, wrap, send, httpError, checkPassword, makeSession, isAdmin, cookie, clientIp, newToken, sha256, shapeProperty, PROPERTY_FIELDS } from "./_lib.js";
+// /api/admin — everything the owner needs: properties, collections, tab and property switches,
+// per-recipient links and enquiries. Protected by ADMIN_PASSWORD (server env) and an
+// HMAC-signed httpOnly session cookie.
+import {
+  db, wrap, send, httpError, checkPassword, makeSession, isAdmin, cookie, clientIp, newToken, sha256,
+  shapeProperty, PROPERTY_FIELDS, cleanTabs,
+} from "./_lib.js";
 
 const UUID = /^[0-9a-f-]{36}$/i;
 const id = (v) => {
@@ -8,9 +12,71 @@ const id = (v) => {
   return String(v);
 };
 const txt = (v, max = 200) => String(v ?? "").trim().slice(0, max);
+const intOrNull = (v, min = 0, max = 10_000_000) => {
+  if (v === "" || v === null || v === undefined) return null;
+  const n = Math.round(Number(v));
+  if (!Number.isFinite(n) || n < min || n > max) throw httpError(400, "Please check the numbers.");
+  return n;
+};
+const dateOrNull = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || "")) ? String(v) : null);
 const slugify = (s) =>
   txt(s, 80).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 const listParam = (arr) => `(${arr.map((s) => `"${s.replace(/["\\]/g, "")}"`).join(",")})`;
+const STATUSES = ["Available", "Prov. reserved", "Offered", "Booked"];
+
+function cleanImages(v) {
+  // Accepts an array of {url,label} or text with one https URL per line ("url | label").
+  const items = Array.isArray(v)
+    ? v
+    : String(v || "")
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .map((l) => {
+          const [url, ...rest] = l.split("|");
+          return { url: url.trim(), label: rest.join("|").trim() };
+        });
+  return items
+    .filter((i) => i && /^https:\/\/[^\s"<>]+$/.test(String(i.url || "")))
+    .slice(0, 40)
+    .map((i) => ({ url: String(i.url).slice(0, 500), label: txt(i.label, 80) }));
+}
+
+function propertyFields(b) {
+  const f = {};
+  if (b.code !== undefined) {
+    f.code = txt(b.code, 20).toUpperCase().replace(/\s+/g, "");
+    if (!f.code) throw httpError(400, "Code is required.");
+  }
+  if (b.pos !== undefined) f.pos = intOrNull(b.pos, 0, 9999);
+  if (b.address !== undefined) f.address = txt(b.address, 160);
+  if (b.place !== undefined) f.place = txt(b.place, 80);
+  if (b.walk_min !== undefined) f.walk_min = intOrNull(b.walk_min, 0, 600);
+  if (b.by_public_transport !== undefined) f.by_public_transport = !!b.by_public_transport;
+  if (b.car_min !== undefined) f.car_min = intOrNull(b.car_min, 0, 600);
+  if (b.bedrooms !== undefined) f.bedrooms = intOrNull(b.bedrooms, 0, 20) ?? 0;
+  if (b.bathrooms !== undefined) f.bathrooms = txt(b.bathrooms, 20);
+  if (b.lift !== undefined) f.lift = ["Yes", "No"].includes(b.lift) ? b.lift : "";
+  if (b.parking !== undefined) f.parking = txt(b.parking, 80);
+  if (b.status !== undefined) {
+    if (!STATUSES.includes(b.status)) throw httpError(400, "Unknown status.");
+    f.status = b.status;
+  }
+  if (b.price_chf !== undefined) f.price_chf = intOrNull(b.price_chf);
+  if (b.price_low_chf !== undefined) f.price_low_chf = intOrNull(b.price_low_chf);
+  if (b.price_high_chf !== undefined) f.price_high_chf = intOrNull(b.price_high_chf);
+  if (f.price_low_chf != null && f.price_high_chf != null && f.price_high_chf < f.price_low_chf)
+    throw httpError(400, "The higher price must not be below the lower price.");
+  if (b.brochure_pages !== undefined) f.brochure_pages = intOrNull(b.brochure_pages, 0, 500);
+  if (b.brochure_url !== undefined) {
+    const u = txt(b.brochure_url, 500);
+    if (u && !/^https:\/\/[^\s"<>]+$/.test(u)) throw httpError(400, "The brochure link must start with https://");
+    f.brochure_url = u || null;
+  }
+  if (b.images !== undefined) f.images = cleanImages(b.images);
+  if (b.note !== undefined) f.note = txt(b.note, 200) || null;
+  return f;
+}
 
 async function login(req, res, password) {
   const ip = clientIp(req) || "unknown";
@@ -34,13 +100,13 @@ async function collectionDetail(collectionId) {
   const [col] = await db(`pc_collections?id=eq.${collectionId}`);
   if (!col) throw httpError(404, "Collection not found.");
   const [rows, links, enquiries] = await Promise.all([
-    db(`pc_collection_properties?collection_id=eq.${collectionId}&select=*,properties(${PROPERTY_FIELDS})&order=sort_order.asc`),
-    db(`pc_links?collection_id=eq.${collectionId}&select=id,recipient_name,recipient_email,created_at,expires_at,revoked,bound_ip,first_opened_at,last_opened_at,open_count,blocked_count,last_blocked_at,last_blocked_ip&order=created_at.desc`),
-    db(`pc_enquiries?collection_id=eq.${collectionId}&select=*,properties(title,property_code),pc_links(recipient_name)&order=created_at.desc&limit=200`),
+    db(`pc_collection_properties?collection_id=eq.${collectionId}&select=*,pc_properties(${PROPERTY_FIELDS})&order=sort_order.asc`),
+    db(`pc_links?collection_id=eq.${collectionId}&select=id,recipient_name,recipient_email,tabs,created_at,expires_at,revoked,bound_ip,first_opened_at,last_opened_at,open_count,blocked_count,last_blocked_at,last_blocked_ip&order=created_at.desc`),
+    db(`pc_enquiries?collection_id=eq.${collectionId}&select=*,pc_properties(code,address),pc_links(recipient_name)&order=created_at.desc&limit=200`),
   ]);
   return {
     collection: col,
-    properties: rows.filter((r) => r.properties).map((r) => shapeProperty(r, r.properties, { priceMode: "range", admin: true })),
+    properties: rows.filter((r) => r.pc_properties).map((r) => shapeProperty(r, r.pc_properties, { admin: true })),
     links,
     enquiries,
   };
@@ -61,6 +127,30 @@ export default wrap(async (req, res) => {
     case "me":
       return send(res, 200, { ok: true });
 
+    /* ---------- property list (shared by all collections) ---------- */
+    case "properties": {
+      const rows = await db(`pc_properties?select=${PROPERTY_FIELDS}&order=pos.asc.nullslast,code.asc`);
+      return send(res, 200, { properties: rows.map((p) => shapeProperty(null, p, { admin: true })) });
+    }
+
+    case "saveProperty": {
+      const f = propertyFields(b);
+      if (b.propertyId) {
+        await db(`pc_properties?id=eq.${id(b.propertyId)}`, { method: "PATCH", body: f, prefer: "return=minimal" });
+        return send(res, 200, { ok: true });
+      }
+      if (!f.code) throw httpError(400, "Code is required.");
+      const dupe = await db(`pc_properties?code=eq.${encodeURIComponent(f.code)}&select=id`);
+      if (dupe.length) throw httpError(400, `A property with code ${f.code} already exists.`);
+      const [p] = await db("pc_properties", { method: "POST", body: f });
+      return send(res, 200, { property: shapeProperty(null, p, { admin: true }) });
+    }
+
+    case "deleteProperty":
+      await db(`pc_properties?id=eq.${id(b.propertyId)}`, { method: "DELETE", prefer: "return=minimal" });
+      return send(res, 200, { ok: true });
+
+    /* ---------- collections ---------- */
     case "collections":
       return send(res, 200, { collections: await db("pc_collections?select=*&order=created_at.desc") });
 
@@ -72,12 +162,7 @@ export default wrap(async (req, res) => {
       if (!name) throw httpError(400, "Name is required.");
       const [col] = await db("pc_collections", {
         method: "POST",
-        body: {
-          name,
-          slug: slugify(b.slug || name) + "-" + newToken().slice(0, 4).toLowerCase(),
-          price_mode: b.price_mode === "range" ? "range" : "request",
-          link_mode: b.link_mode === "once" ? "once" : "device",
-        },
+        body: { name, slug: (slugify(b.slug || name) || "collection") + "-" + newToken().slice(0, 4).toLowerCase() },
       });
       return send(res, 200, { collection: col });
     }
@@ -86,38 +171,37 @@ export default wrap(async (req, res) => {
       const f = {};
       if (b.name !== undefined) f.name = txt(b.name, 120) || "Collection";
       if (b.intro !== undefined) f.intro = txt(b.intro, 400) || null;
-      if (b.price_mode !== undefined) f.price_mode = b.price_mode === "range" ? "range" : "request";
+      if (b.stay_label !== undefined) f.stay_label = txt(b.stay_label, 120);
+      for (const t of ["notes", "price_notes", "range_notes"]) if (b[t] !== undefined) f[t] = txt(b[t], 2000) || null;
+      if (b.check_in !== undefined) f.check_in = dateOrNull(b.check_in);
+      if (b.check_out !== undefined) f.check_out = dateOrNull(b.check_out);
+      for (const t of ["tab_request", "tab_range", "tab_price", "show_address", "ip_strict", "active"])
+        if (b[t] !== undefined) f[t] = !!b[t];
       if (b.link_mode !== undefined) f.link_mode = b.link_mode === "once" ? "once" : "device";
-      if (b.ip_strict !== undefined) f.ip_strict = !!b.ip_strict;
-      if (b.active !== undefined) f.active = !!b.active;
       await db(`pc_collections?id=eq.${id(b.collectionId)}`, { method: "PATCH", body: f, prefer: "return=minimal" });
       return send(res, 200, { ok: true });
     }
 
-    case "searchProperties": {
-      const q = txt(b.q, 60).replace(/[%*,()"\\]/g, " ").trim();
-      if (q.length < 2) return send(res, 200, { results: [] });
-      const results = await db(
-        `properties?or=(title.ilike.*${encodeURIComponent(q)}*,property_code.ilike.*${encodeURIComponent(q)}*,address.ilike.*${encodeURIComponent(q)}*)&select=id,title,property_code,location&order=property_code.asc&limit=30`
-      );
-      return send(res, 200, { results });
-    }
-
     case "addProperties": {
       const collectionId = id(b.collectionId);
-      // Accepts property ids, or a pasted list of codes like "EW-01, EW-02 EW-03".
+      // Accepts property ids, a pasted list of codes ("DQ189DP, CA113DP"), or all: true.
       let ids = Array.isArray(b.propertyIds) ? b.propertyIds.filter((v) => UUID.test(v)) : [];
-      const codes = txt(b.codes, 4000).split(/[\s,;]+/).filter(Boolean).slice(0, 200);
       let notFound = [];
-      if (codes.length) {
-        const found = await db(`properties?property_code=in.${encodeURIComponent(listParam(codes))}&select=id,property_code`);
-        const have = new Set(found.map((f) => String(f.property_code).toLowerCase()));
-        notFound = codes.filter((c) => !have.has(c.toLowerCase()));
-        ids = ids.concat(found.map((f) => f.id));
+      if (b.all) {
+        ids = ids.concat((await db("pc_properties?select=id")).map((p) => p.id));
+      } else {
+        const codes = txt(b.codes, 4000).toUpperCase().split(/[\s,;]+/).filter(Boolean).slice(0, 200);
+        if (codes.length) {
+          const found = await db(`pc_properties?code=in.${encodeURIComponent(listParam(codes))}&select=id,code`);
+          const have = new Set(found.map((f) => String(f.code).toUpperCase()));
+          notFound = codes.filter((c) => !have.has(c));
+          ids = ids.concat(found.map((f) => f.id));
+        }
       }
-      const existing = await db(`pc_collection_properties?collection_id=eq.${collectionId}&select=sort_order`);
+      const existing = await db(`pc_collection_properties?collection_id=eq.${collectionId}&select=property_id,sort_order`);
+      const already = new Set(existing.map((r) => r.property_id));
       let next = existing.reduce((m, r) => Math.max(m, r.sort_order || 0), 0);
-      const body = [...new Set(ids)].map((pid) => ({ collection_id: collectionId, property_id: pid, sort_order: ++next }));
+      const body = [...new Set(ids)].filter((pid) => !already.has(pid)).map((pid) => ({ collection_id: collectionId, property_id: pid, sort_order: ++next }));
       if (body.length)
         await db("pc_collection_properties?on_conflict=collection_id,property_id", {
           method: "POST",
@@ -127,12 +211,9 @@ export default wrap(async (req, res) => {
       return send(res, 200, { added: body.length, notFound });
     }
 
-    case "updateProperty": {
+    case "updateCollectionProperty": {
       const f = {};
       if (b.visible !== undefined) f.visible = !!b.visible;
-      if (b.price_range !== undefined) f.price_range = txt(b.price_range, 80) || null;
-      if (b.lift !== undefined) f.lift = txt(b.lift, 20) || null;
-      if (b.parking !== undefined) f.parking = txt(b.parking, 80) || null;
       if (b.note !== undefined) f.note = txt(b.note, 200) || null;
       if (b.sort_order !== undefined) f.sort_order = Number.parseInt(b.sort_order, 10) || 0;
       await db(`pc_collection_properties?collection_id=eq.${id(b.collectionId)}&property_id=eq.${id(b.propertyId)}`, {
@@ -141,12 +222,19 @@ export default wrap(async (req, res) => {
       return send(res, 200, { ok: true });
     }
 
+    case "setAllVisible":
+      await db(`pc_collection_properties?collection_id=eq.${id(b.collectionId)}`, {
+        method: "PATCH", body: { visible: !!b.visible }, prefer: "return=minimal",
+      });
+      return send(res, 200, { ok: true });
+
     case "removeProperty":
       await db(`pc_collection_properties?collection_id=eq.${id(b.collectionId)}&property_id=eq.${id(b.propertyId)}`, {
         method: "DELETE", prefer: "return=minimal",
       });
       return send(res, 200, { ok: true });
 
+    /* ---------- per-recipient links ---------- */
     case "createLink": {
       const recipient_name = txt(b.recipient_name, 120);
       if (!recipient_name) throw httpError(400, "Who is this link for?");
@@ -159,6 +247,7 @@ export default wrap(async (req, res) => {
           token_hash: sha256(token),
           recipient_name,
           recipient_email: txt(b.recipient_email, 160) || null,
+          tabs: cleanTabs(b.tabs),
           expires_at: Number.isFinite(days) && days > 0 ? new Date(Date.now() + days * 86400e3).toISOString() : null,
         },
         prefer: "return=minimal",
@@ -167,6 +256,10 @@ export default wrap(async (req, res) => {
       // The token is shown once here; only its hash is stored.
       return send(res, 200, { url: `${host.replace(/\/$/, "")}/v/${token}` });
     }
+
+    case "updateLink":
+      await db(`pc_links?id=eq.${id(b.linkId)}`, { method: "PATCH", body: { tabs: cleanTabs(b.tabs) }, prefer: "return=minimal" });
+      return send(res, 200, { ok: true });
 
     case "revokeLink":
       await db(`pc_links?id=eq.${id(b.linkId)}`, { method: "PATCH", body: { revoked: !!(b.revoked ?? true) }, prefer: "return=minimal" });

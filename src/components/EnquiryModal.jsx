@@ -1,16 +1,20 @@
 import { useEffect, useState } from "react";
-import { X, Send, CalendarCheck, Tag, CheckCircle2 } from "lucide-react";
+import { X, Send, CalendarCheck, Tag, FileText, CheckCircle2 } from "lucide-react";
 import { api } from "../api.js";
 
 const KINDS = [
   { value: "booking", label: "Booking", icon: CalendarCheck },
-  { value: "price", label: "Price", icon: Tag },
+  { value: "price", label: "Price", icon: Tag, requestTabOnly: true },
+  { value: "brochure", label: "Brochure", icon: FileText },
 ];
+const SUBMIT = { booking: "Send Booking Request", price: "Send Price Request", brochure: "Request Brochure" };
 
 /** Same look as the main site's request form. Sends an enquiry only: no booking, no payment. */
-export default function EnquiryModal({ token, property, kind: initialKind, priceMode, onClose }) {
+export default function EnquiryModal({ token, property, kind: initialKind, tab, defaults = {}, onClose }) {
   const [kind, setKind] = useState(initialKind);
-  const [form, setForm] = useState({ name: "", email: "", phone: "", checkIn: "", checkOut: "", guests: "", message: "" });
+  const [form, setForm] = useState({
+    name: "", email: "", phone: "", checkIn: defaults.checkIn || "", checkOut: defaults.checkOut || "", guests: "", message: "",
+  });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [done, setDone] = useState(false);
@@ -27,7 +31,7 @@ export default function EnquiryModal({ token, property, kind: initialKind, price
 
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
   const today = new Date().toISOString().slice(0, 10);
-  const kinds = priceMode === "request" ? KINDS : KINDS.slice(0, 1);
+  const kinds = KINDS.filter((k) => !k.requestTabOnly || tab === "request");
 
   const submit = async (e) => {
     e.preventDefault();
@@ -36,7 +40,7 @@ export default function EnquiryModal({ token, property, kind: initialKind, price
     if (form.checkIn && form.checkOut && form.checkOut <= form.checkIn) return setError("Check-out must be after check-in.");
     setBusy(true);
     try {
-      await api("/api/enquiry", { t: token, propertyId: property.id, kind, ...form });
+      await api("/api/enquiry", { t: token, propertyId: property.id, kind, tab, ...form });
       setDone(true);
     } catch (err) {
       setError(err.message);
@@ -51,8 +55,8 @@ export default function EnquiryModal({ token, property, kind: initialKind, price
       <div className="relative z-10 max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-3xl bg-white shadow-lift">
         <div className="flex items-center justify-between border-b border-charcoal/[0.06] px-6 py-4">
           <div>
-            <h3 id="enq-title" className="text-lg font-semibold text-charcoal">Send a Request</h3>
-            <p className="text-xs text-charcoal/50">{property.code ? `${property.code} · ` : ""}{property.title}</p>
+            <h3 id="enq-title" className="font-serif text-2xl font-semibold text-charcoal">Send a Request</h3>
+            <p className="text-xs text-charcoal/55">{[property.code, property.address || property.place].filter(Boolean).join(" · ")}</p>
           </div>
           <button onClick={onClose} aria-label="Close" className="flex h-9 w-9 items-center justify-center rounded-full border border-charcoal/10 text-charcoal transition hover:border-gold hover:text-gold">
             <X className="h-4 w-4" />
@@ -69,7 +73,7 @@ export default function EnquiryModal({ token, property, kind: initialKind, price
         ) : (
           <form onSubmit={submit} className="space-y-4 px-6 py-5">
             {kinds.length > 1 && (
-              <div className="grid grid-cols-2 gap-2">
+              <div className={`grid gap-2 ${kinds.length === 3 ? "grid-cols-3" : "grid-cols-2"}`}>
                 {kinds.map(({ value, label, icon: Icon }) => (
                   <button type="button" key={value} onClick={() => setKind(value)}
                     className={`flex flex-col items-center gap-1.5 rounded-xl border px-2 py-3 text-sm font-medium transition ${kind === value ? "border-gold bg-gold/10 text-gold" : "border-charcoal/10 text-charcoal/70 hover:border-gold/40"}`}>
@@ -95,7 +99,7 @@ export default function EnquiryModal({ token, property, kind: initialKind, price
             {error && <p className="text-sm text-red-600">{error}</p>}
             <button type="submit" disabled={busy} className="btn-primary w-full py-3.5">
               <Send className="h-4 w-4" />
-              {busy ? "Sending…" : kind === "price" ? "Send Price Request" : "Send Booking Request"}
+              {busy ? "Sending…" : SUBMIT[kind]}
             </button>
           </form>
         )}
