@@ -47,7 +47,12 @@ nothing is booked or paid here.
 - Nothing stops a recipient from taking screenshots of an open page.
 - A photo's read link works for anyone who has that exact address until it expires (one hour).
 - Phones on mobile data change IP often, which is why IP blocking is off by default and the lock is per device.
-- Resend's `onboarding@resend.dev` sender only delivers to the Resend account's own address. To email the
-  Davos request address, verify a sending domain in Resend and set `FROM_EMAIL` to it.
+- Enquiry email, two ways (Gmail is used when both are set):
+  - **Gmail, no domain needed:** set `GMAIL_USER` (the full Gmail address) and `GMAIL_APP_PASSWORD`, a Google
+    app password made in that same account (Google account > Security > 2-Step Verification on > App passwords).
+    The mail goes from that Gmail to `ENQUIRY_EMAIL`, so it can be the same address. Gmail allows about 500
+    emails a day from a normal account, far above what this page sends.
+  - **Resend:** its `onboarding@resend.dev` sender only delivers to the Resend account's own address, so verify a
+    sending domain and set `FROM_EMAIL` to it.
 
 `npm test` checks link, tab, price-hiding, enquiry and admin rules against a mock database.

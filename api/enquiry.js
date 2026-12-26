@@ -1,6 +1,7 @@
 // POST /api/enquiry  { t, propertyId, kind, tab, name, email, phone, checkIn, checkOut, guests, message }
-// Enquiry only: nothing is booked or charged. Saved first, then emailed to ENQUIRY_EMAIL.
+// Enquiry only: nothing is booked or charged. Saved first, then emailed to ENQUIRY_EMAIL (Gmail or Resend).
 import { db, wrap, send, sha256, clientIp, parseCookies, httpError, escapeHtml, effectiveTabs, TAB_LABEL, chf } from "./_lib.js";
+import { sendEnquiryMail, mailMode, recipients } from "./_mail.js";
 
 const clean = (v, max) => String(v ?? "").trim().slice(0, max);
 const isDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v);
@@ -63,10 +64,8 @@ export default wrap(async (req, res) => {
   };
   const [saved] = await db("pc_enquiries", { method: "POST", body: row });
 
-  // Email the enquiry (Resend). The enquiry is already saved, so a mail failure loses nothing.
-  const to = process.env.ENQUIRY_EMAIL;
-  const key = process.env.RESEND_API_KEY;
-  if (to && key) {
+  // Email the enquiry (Gmail or Resend, see api/_mail.js). It is already saved, so a mail failure loses nothing.
+  if (mailMode() && recipients().length) {
     const p = cp.pc_properties || {};
     // The price the visitor saw on their tab (none on "Price request").
     const shown =
@@ -85,22 +84,12 @@ export default wrap(async (req, res) => {
     const html = `<table cellpadding="6" style="font-family:Arial,sans-serif;font-size:14px">${lines
       .map(([k, v]) => `<tr><td style="color:#777">${escapeHtml(k)}</td><td>${escapeHtml(v).replace(/\n/g, "<br>")}</td></tr>`)
       .join("")}</table>`;
+    const text = lines.map(([k, v]) => `${k}: ${v}`).join("\n");
     try {
-      const r = await fetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          from: process.env.FROM_EMAIL || "SwissProperty <onboarding@resend.dev>",
-          to: to.split(",").map((s) => s.trim()).filter(Boolean),
-          reply_to: email || undefined,
-          subject: `${KIND_LABEL[kind]}: ${p.code || "property"} from ${name}`,
-          html,
-        }),
-      });
-      if (r.ok) await db(`pc_enquiries?id=eq.${saved.id}`, { method: "PATCH", body: { emailed: true }, prefer: "return=minimal" });
-      else console.error("resend", r.status, (await r.text()).slice(0, 200));
+      const via = await sendEnquiryMail({ subject: `${KIND_LABEL[kind]}: ${p.code || "property"} from ${name}`, text, html, replyTo: email || undefined });
+      if (via) await db(`pc_enquiries?id=eq.${saved.id}`, { method: "PATCH", body: { emailed: true }, prefer: "return=minimal" });
     } catch (e) {
-      console.error("resend", e);
+      console.error("enquiry email failed", e?.message);
     }
   }
   send(res, 200, { ok: true });
